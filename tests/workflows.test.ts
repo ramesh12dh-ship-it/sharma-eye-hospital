@@ -39,6 +39,7 @@ describe('inventory CSV normalization', () => {
     assert.deepEqual(result.uniqueValidRows, [
       {
         product_code: 'SKU-1',
+        warehouse: 'Dhuri',
         type: 'Frame',
         brands: 'Acme',
         lens_width: '52',
@@ -89,10 +90,11 @@ describe('inventory CSV normalization', () => {
       { product_code: 'SKU-3', stock: '9', sale_price_a: '190', mrp: '250' },
     ])
 
-    assert.deepEqual(result.duplicateSkus, ['SKU-3'])
+    assert.deepEqual(result.duplicateSkus, ['SKU-3 (Dhuri)'])
     assert.deepEqual(result.uniqueValidRows, [
       {
         product_code: 'SKU-3',
+        warehouse: 'Dhuri',
         stock: 9,
         sale_price_a: 190,
         mrp: 250,
@@ -116,6 +118,7 @@ describe('inventory CSV normalization', () => {
     assert.deepEqual(result.uniqueValidRows, [
       {
         product_code: 'SKU-6',
+        warehouse: 'Dhuri',
         stock: 3,
         mrp: 500,
       },
@@ -137,6 +140,7 @@ describe('inventory CSV normalization', () => {
     assert.deepEqual(result.uniqueValidRows, [
       {
         product_code: 'SKU-7',
+        warehouse: 'Dhuri',
         stock: 8,
       },
     ])
@@ -167,6 +171,7 @@ describe('inventory CSV normalization', () => {
     assert.deepEqual(result.uniqueValidRows, [
       {
         product_code: 'SKU-9',
+        warehouse: 'Dhuri',
         lens_width: null,
         brands: null,
         location: null,
@@ -180,11 +185,35 @@ describe('inventory CSV normalization', () => {
     ])
   })
 
-  it('generates template headers without sale_price_s', () => {
+  it('keeps identical SKUs separate across Dhuri and Manal warehouses', () => {
+    const result = normalizeInventoryCsvRows([
+      { product_code: 'SHARED-1', warehouse: 'dhuri', stock: '2' },
+      { product_code: 'SHARED-1', warehouse: 'MANAL', stock: '5' },
+    ])
+
+    assert.deepEqual(result.rowErrors, [])
+    assert.deepEqual(result.duplicateSkus, [])
+    assert.deepEqual(result.uniqueValidRows, [
+      { product_code: 'SHARED-1', warehouse: 'Dhuri', stock: 2 },
+      { product_code: 'SHARED-1', warehouse: 'Manal', stock: 5 },
+    ])
+  })
+
+  it('rejects unrecognized warehouse values in CSV rows', () => {
+    const result = normalizeInventoryCsvRows([
+      { product_code: 'SKU-BAD-WH', warehouse: 'Patiala', stock: '1' },
+    ])
+
+    assert.deepEqual(result.uniqueValidRows, [])
+    assert.equal(result.rowErrors.length, 1)
+    assert.ok(result.rowErrors[0].includes('Invalid warehouse'))
+  })
+
+  it('generates template headers with warehouse and without sale_price_s', () => {
     assert.equal(inventoryTemplateHeaders.includes('sale_price_s'), false)
     assert.deepEqual(
       inventoryTemplateHeaders,
-      ['product_code', 'type', 'brands', 'lens_width', 'location', 'stock', 'cost_price', 'sale_price_a', 'mrp', 'comments'],
+      ['product_code', 'warehouse', 'type', 'brands', 'lens_width', 'location', 'stock', 'cost_price', 'sale_price_a', 'mrp', 'comments'],
     )
   })
 })
@@ -192,6 +221,7 @@ describe('inventory CSV normalization', () => {
 describe('POS pricing', () => {
   const product = {
     product_code: 'SKU-4',
+    warehouse: 'Dhuri' as const,
     stock: 2,
     mrp: 1000,
     type: 'Frame',
@@ -311,10 +341,17 @@ describe('workflow source guards', () => {
     assert.equal(source.includes('sale_price_s'), false)
   })
 
-  it('submits final sale price and refreshes recent sales after recording', () => {
+  it('submits final sale price, warehouse, and refreshes recent sales after recording', () => {
     const source = readFileSync('src/app/dashboard/pos/PosForm.tsx', 'utf8')
 
     assert.equal(source.includes('sale_amount: Number(item.saleAmount)'), true)
+    assert.equal(source.includes('warehouse: item.product.warehouse'), true)
     assert.equal(source.includes('router.refresh()'), true)
+  })
+
+  it('uses composite product_code,warehouse upsert conflict key in inventory', () => {
+    const source = readFileSync('src/app/dashboard/inventory/InventoryTable.tsx', 'utf8')
+
+    assert.equal(source.includes("onConflict: 'product_code,warehouse'"), true)
   })
 })

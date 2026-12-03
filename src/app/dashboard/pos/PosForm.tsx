@@ -17,6 +17,7 @@ import {
   type PosCartItem,
   type PosProduct,
 } from './pricing'
+import { DEFAULT_WAREHOUSE, WAREHOUSES, type Warehouse } from '@/utils/warehouses'
 
 type ProductLite = PosProduct
 
@@ -27,6 +28,10 @@ type PatientLite = {
 }
 
 type CartItem = PosCartItem
+
+function productKey(p: Pick<ProductLite, 'product_code' | 'warehouse'>) {
+  return `${p.warehouse}:${p.product_code}`
+}
 
 function isEyewearProduct(product: ProductLite) {
   const type = (product.type || '').toLowerCase()
@@ -45,6 +50,7 @@ export default function PosForm({
   const router = useRouter()
   const supabase = createClient()
 
+  const [selectedWarehouse, setSelectedWarehouse] = useState<Warehouse>(DEFAULT_WAREHOUSE)
   const [searchQuery, setSearchQuery] = useState('')
   const [cart, setCart] = useState<CartItem[]>([])
   const [paymentMode, setPaymentMode] = useState<'Cash' | 'UPI'>('Cash')
@@ -94,38 +100,39 @@ export default function PosForm({
   }, [patients, patientSearch])
 
   const filteredProducts = useMemo(() => {
-    if (!searchQuery) return availableProducts.slice(0, 50)
+    const byWarehouse = availableProducts.filter(p => p.warehouse === selectedWarehouse)
+    if (!searchQuery) return byWarehouse.slice(0, 50)
     const q = searchQuery.toLowerCase()
-    return availableProducts.filter(p =>
+    return byWarehouse.filter(p =>
       p.product_code.toLowerCase().includes(q) ||
       (p.brands && p.brands.toLowerCase().includes(q)) ||
       (p.type && p.type.toLowerCase().includes(q)),
     ).slice(0, 100)
-  }, [availableProducts, searchQuery])
+  }, [availableProducts, selectedWarehouse, searchQuery])
 
   const handleSelectProduct = (product: ProductLite) => {
-    if (cart.find(i => i.product.product_code === product.product_code)) return
+    if (cart.find(i => productKey(i.product) === productKey(product))) return
     setCart([...cart, createCartItem(product)])
     if (isEyewearProduct(product) && !shouldCreateOrder) {
       setShouldCreateOrder(true)
       setExpectedDate(defaultExpectedDate())
     }
   }
-  const handleRemoveItem = (code: string) =>
-    setCart(cart.filter(i => i.product.product_code !== code))
-  const handleAmountChange = (code: string, newAmount: number | '') =>
+  const handleRemoveItem = (key: string) =>
+    setCart(cart.filter(i => productKey(i.product) !== key))
+  const handleAmountChange = (key: string, newAmount: number | '') =>
     setCart(cart.map(i =>
-      i.product.product_code === code
+      productKey(i.product) === key
         ? updateCartItemSaleAmount(i, newAmount)
         : i,
     ))
-  const handleDiscountChange = (code: string, newDiscount: number | '') =>
+  const handleDiscountChange = (key: string, newDiscount: number | '') =>
     setCart(cart.map(i => {
-      if (i.product.product_code !== code) return i
+      if (productKey(i.product) !== key) return i
       return updateCartItemDiscount(i, newDiscount)
     }))
-  const handleTaxRateChange = (code: string, newTaxRate: 5 | 12) =>
-    setCart(cart.map(i => (i.product.product_code === code ? { ...i, taxRate: newTaxRate } : i)))
+  const handleTaxRateChange = (key: string, newTaxRate: 5 | 12) =>
+    setCart(cart.map(i => (productKey(i.product) === key ? { ...i, taxRate: newTaxRate } : i)))
 
   const { mrpTotal, discountTotal, taxAmount, totalWithTax } = calculateCartTotals(cart)
 
@@ -144,6 +151,8 @@ export default function PosForm({
 
     const salesInserts = cart.map(item => ({
       product_code: item.product.product_code,
+      warehouse: item.product.warehouse,
+      quantity: 1,
       payment_mode: paymentMode,
       sale_amount: Number(item.saleAmount),
       tax_rate: item.taxRate,
@@ -195,11 +204,28 @@ export default function PosForm({
     <div className="grid gap-5 lg:h-[calc(100dvh-128px)] lg:min-h-[640px] lg:grid-cols-[minmax(0,1fr)_minmax(420px,0.86fr)] xl:grid-cols-[minmax(0,1.08fr)_minmax(460px,0.92fr)]">
       {/* Left — product picker */}
       <div className="surface-card flex min-h-[400px] flex-col overflow-hidden lg:min-h-0">
-        <div className="border-b border-hairline p-4">
-          <div className="relative">
+        <div className="flex flex-wrap items-center gap-2 border-b border-hairline p-4">
+          <div className="inline-flex rounded-lg border border-hairline bg-ink-50 p-0.5" role="group" aria-label="Warehouse">
+            {WAREHOUSES.map(w => (
+              <button
+                key={w}
+                type="button"
+                onClick={() => setSelectedWarehouse(w)}
+                className={cn(
+                  'rounded-md px-3 py-1.5 text-[12.5px] font-medium transition-colors',
+                  selectedWarehouse === w
+                    ? 'bg-white text-brand-700 shadow-xs'
+                    : 'text-ink-600 hover:text-ink-900',
+                )}
+              >
+                {w}
+              </button>
+            ))}
+          </div>
+          <div className="relative min-w-[200px] flex-1">
             <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-400" />
             <Input
-              placeholder="Search by SKU, brand, or type…"
+              placeholder={`Search ${selectedWarehouse} SKU, brand, or type…`}
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
               className="pl-9"
@@ -211,16 +237,17 @@ export default function PosForm({
         <div className="min-h-0 flex-1 overflow-y-auto p-2">
           {filteredProducts.length === 0 && (
             <div className="flex h-40 items-center justify-center text-[13px] text-ink-400">
-              No products match your search.
+              No products match your search in {selectedWarehouse}.
             </div>
           )}
           <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
             {filteredProducts.map(p => {
-              const isSelected = cart.some(i => i.product.product_code === p.product_code)
+              const pKey = productKey(p)
+              const isSelected = cart.some(i => productKey(i.product) === pKey)
               return (
                 <button
                   type="button"
-                  key={p.product_code}
+                  key={pKey}
                   disabled={isSelected}
                   onClick={() => handleSelectProduct(p)}
                   className={cn(
@@ -345,9 +372,11 @@ export default function PosForm({
 
               {/* Cart items */}
               <div className="space-y-2">
-                {cart.map((item, idx) => (
+                {cart.map((item, idx) => {
+                  const pKey = productKey(item.product)
+                  return (
                   <div
-                    key={item.product.product_code}
+                    key={pKey}
                     className="rounded-lg border border-hairline bg-white/60 p-3"
                   >
                     <div className="mb-2 flex items-start gap-2">
@@ -355,8 +384,11 @@ export default function PosForm({
                         {idx + 1}
                       </span>
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-[12.5px] font-medium text-ink-900">
-                          {item.product.product_code}
+                        <div className="flex items-center gap-1.5 truncate text-[12.5px] font-medium text-ink-900">
+                          <span className="truncate">{item.product.product_code}</span>
+                          <Badge tone={item.product.warehouse === 'Manal' ? 'brand' : 'neutral'}>
+                            {item.product.warehouse}
+                          </Badge>
                         </div>
                         <div className="truncate text-[11px] text-ink-500">
                           {item.product.brands || 'No brand'} · {item.product.type || 'No type'}
@@ -364,7 +396,7 @@ export default function PosForm({
                       </div>
                       <button
                         type="button"
-                        onClick={() => handleRemoveItem(item.product.product_code)}
+                        onClick={() => handleRemoveItem(pKey)}
                         className="rounded-md p-1 text-ink-400 hover:bg-coral-50 hover:text-coral-600"
                         aria-label="Remove"
                       >
@@ -387,7 +419,7 @@ export default function PosForm({
                           max={100}
                           step="0.01"
                           value={item.discountPercent}
-                          onChange={e => handleDiscountChange(item.product.product_code, e.target.value ? Number(e.target.value) : '')}
+                          onChange={e => handleDiscountChange(pKey, e.target.value ? Number(e.target.value) : '')}
                           className="mt-1 h-8 px-2 text-[12px]"
                           aria-label="Discount percent"
                         />
@@ -399,7 +431,7 @@ export default function PosForm({
                           min={0}
                           step="0.01"
                           value={item.saleAmount}
-                          onChange={e => handleAmountChange(item.product.product_code, e.target.value ? Number(e.target.value) : '')}
+                          onChange={e => handleAmountChange(pKey, e.target.value ? Number(e.target.value) : '')}
                           className="mt-1 h-8 px-2 text-[12px]"
                           aria-label="Sale price"
                         />
@@ -409,7 +441,7 @@ export default function PosForm({
                         <select
                           value={item.taxRate}
                           onChange={e =>
-                            handleTaxRateChange(item.product.product_code, Number(e.target.value) as 5 | 12)
+                            handleTaxRateChange(pKey, Number(e.target.value) as 5 | 12)
                           }
                           className="mt-1 h-8 w-full rounded-md border border-hairline bg-white px-2 text-[12px] text-ink-700 focus:border-brand-400 focus:outline-none focus:ring-2 focus:ring-brand-500/25"
                           aria-label="Tax rate"
@@ -420,7 +452,8 @@ export default function PosForm({
                       </div>
                     </div>
                   </div>
-                ))}
+                  )
+                })}
               </div>
 
               {/* Order tracker block */}

@@ -14,6 +14,8 @@ import { cn } from '@/lib/utils'
 type RecentSale = {
   sale_id: string
   product_code: string
+  warehouse?: string
+  quantity?: number
   sale_date: string
   payment_mode: string
   sale_amount: number
@@ -234,7 +236,12 @@ export default function PosRecentSalesTable({
                       </Td>
                       <Td className="whitespace-nowrap text-ink-600">{formatDateTime(group.sale_date)}</Td>
                       <Td className={cn('font-medium', isMulti ? 'text-brand-700' : 'text-ink-900')}>
-                        {itemLabel}
+                        <span>{itemLabel}</span>
+                        {!isMulti && onlyItem.warehouse && (
+                          <Badge tone={onlyItem.warehouse === 'Manal' ? 'brand' : 'neutral'} className="ml-2">
+                            {onlyItem.warehouse}
+                          </Badge>
+                        )}
                       </Td>
                       <Td>
                         {orderStatus ? (

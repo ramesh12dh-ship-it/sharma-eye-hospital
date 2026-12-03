@@ -28,9 +28,11 @@ import {
   type InventoryCsvRow,
   type InventoryUploadMode,
 } from './inventoryCsv'
+import { DEFAULT_WAREHOUSE, WAREHOUSES, type Warehouse } from '@/utils/warehouses'
 
 type Product = {
   product_code: string
+  warehouse: Warehouse
   lens_width: string | null
   brands: string | null
   location: string | null
@@ -46,6 +48,7 @@ type Product = {
 type Feedback = { message: string; type: 'success' | 'error'; persistent?: boolean }
 type InventoryFilters = {
   q: string
+  warehouse: string[]
   type: string[]
   brand: string[]
   location: string[]
@@ -60,15 +63,16 @@ type InventoryFilters = {
 // Filter definition
 // =============================================================
 const filterSerializers = {
-  q:        stringSerializer(),
-  type:     stringArraySerializer(),
-  brand:    stringArraySerializer(),
-  location: stringArraySerializer(),
-  stock:    stockSerializer(),
-  cost:     presenceSerializer(),
-  sale_a:   presenceSerializer(),
-  mrp:      presenceSerializer(),
-  added:    dateRangeSerializer(),
+  q:         stringSerializer(),
+  warehouse: stringArraySerializer(),
+  type:      stringArraySerializer(),
+  brand:     stringArraySerializer(),
+  location:  stringArraySerializer(),
+  stock:     stockSerializer(),
+  cost:      presenceSerializer(),
+  sale_a:    presenceSerializer(),
+  mrp:       presenceSerializer(),
+  added:     dateRangeSerializer(),
 }
 
 const uploadModeLabels: Record<InventoryUploadMode, string> = {
@@ -96,9 +100,13 @@ export default function InventoryTable({
   const [products, setProducts] = useState<Product[]>(initialProducts)
   const [isAdding, setIsAdding] = useState(false)
   const [isUploading, setIsUploading] = useState(false)
-  const [newProduct, setNewProduct] = useState<Partial<Product>>({ stock: 0 })
+  const [newProduct, setNewProduct] = useState<Partial<Product>>({
+    warehouse: DEFAULT_WAREHOUSE,
+    stock: 0,
+  })
   const [feedback, setFeedback] = useState<Feedback | null>(null)
   const [uploadMode, setUploadMode] = useState<InventoryUploadMode>('safe')
+  const [uploadWarehouse, setUploadWarehouse] = useState<Warehouse>(DEFAULT_WAREHOUSE)
 
   const [filterPanelOpen, setFilterPanelOpen] = useState(false)
   const [showAllColumns, setShowAllColumns] = useState(false)
@@ -136,6 +144,7 @@ export default function InventoryTable({
         ].filter(Boolean).join(' ').toLowerCase()
         if (!haystack.includes(q)) return false
       }
+      if (filters.warehouse.length && !filters.warehouse.includes(p.warehouse)) return false
       if (filters.type.length && (!p.type || !filters.type.includes(p.type))) return false
       if (filters.brand.length && (!p.brands || !filters.brand.includes(p.brands))) return false
       if (filters.location.length && (!p.location || !filters.location.includes(p.location))) return false
@@ -165,27 +174,41 @@ export default function InventoryTable({
   const handleAddProduct = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!newProduct.product_code) return showFeedback('Product code is required', 'error')
+    const payload = {
+      ...newProduct,
+      product_code: newProduct.product_code.trim(),
+      warehouse: newProduct.warehouse ?? DEFAULT_WAREHOUSE,
+    }
     const { data, error } = await supabase
       .from('products')
-      .upsert([newProduct], { onConflict: 'product_code' })
+      .upsert([payload], { onConflict: 'product_code,warehouse' })
       .select()
     if (error) return showFeedback('Error saving product: ' + error.message, 'error')
     if (data) {
+      const saved = data[0]
       setProducts(prev => {
-        const exists = prev.find(p => p.product_code === data[0].product_code)
+        const exists = prev.find(
+          p => p.product_code === saved.product_code && p.warehouse === saved.warehouse,
+        )
         return exists
-          ? prev.map(p => (p.product_code === data[0].product_code ? data[0] : p))
-          : [data[0], ...prev]
+          ? prev.map(p =>
+              p.product_code === saved.product_code && p.warehouse === saved.warehouse ? saved : p,
+            )
+          : [saved, ...prev]
       })
       showFeedback('Product saved successfully', 'success')
       setIsAdding(false)
-      setNewProduct({ stock: 0 })
+      setNewProduct({ warehouse: DEFAULT_WAREHOUSE, stock: 0 })
     }
   }
 
-  const handleDeleteProduct = async (productCode: string) => {
-    if (!confirm('Are you sure you want to delete this product?')) return
-    const { error } = await supabase.from('products').delete().eq('product_code', productCode)
+  const handleDeleteProduct = async (productCode: string, warehouse: Warehouse) => {
+    if (!confirm(`Are you sure you want to delete ${productCode} (${warehouse})?`)) return
+    const { error } = await supabase
+      .from('products')
+      .delete()
+      .eq('product_code', productCode)
+      .eq('warehouse', warehouse)
     if (error) {
       if (error.message.includes('violates foreign key constraint')) {
         showFeedback('Cannot delete this product because it has recorded sales. Void those sales in Reports first.', 'error')
@@ -193,7 +216,9 @@ export default function InventoryTable({
         showFeedback('Could not delete product. Please try again.', 'error')
       }
     } else {
-      setProducts(prev => prev.filter(p => p.product_code !== productCode))
+      setProducts(prev =>
+        prev.filter(p => !(p.product_code === productCode && p.warehouse === warehouse)),
+      )
       showFeedback('Product deleted', 'success')
     }
   }
@@ -226,7 +251,11 @@ export default function InventoryTable({
       complete: async results => {
         const rows = results.data as InventoryCsvRow[]
         const mode = uploadMode === 'rewrite' && !isAdmin ? 'safe' : uploadMode
-        const { uniqueValidRows, rowErrors, duplicateSkus } = normalizeInventoryCsvRows(rows, mode)
+        const { uniqueValidRows, rowErrors, duplicateSkus } = normalizeInventoryCsvRows(
+          rows,
+          mode,
+          uploadWarehouse,
+        )
 
         if (uniqueValidRows.length === 0) {
           showFeedback('No valid products found. Make sure "product_code" column exists.', 'error')
@@ -236,7 +265,7 @@ export default function InventoryTable({
 
         const { data, error } = await supabase
           .from('products')
-          .upsert(uniqueValidRows, { onConflict: 'product_code' })
+          .upsert(uniqueValidRows, { onConflict: 'product_code,warehouse' })
           .select()
 
         if (error) {
@@ -257,10 +286,12 @@ export default function InventoryTable({
           const needsPersistence = rowErrors.length > 0 || duplicateSkus.length > 0
           showFeedback(msg, rowErrors.length > 0 ? 'error' : 'success', needsPersistence)
 
-          const newMap = new Map(data.map(item => [item.product_code, item]))
+          const productKey = (item: Pick<Product, 'product_code' | 'warehouse'>) =>
+            `${item.warehouse}::${item.product_code}`
+          const newMap = new Map(data.map(item => [productKey(item), item]))
           setProducts(prev => {
-            const merged = prev.map(p => (newMap.has(p.product_code) ? newMap.get(p.product_code)! : p))
-            const added = data.filter(d => !prev.find(p => p.product_code === d.product_code))
+            const merged = prev.map(p => (newMap.has(productKey(p)) ? newMap.get(productKey(p))! : p))
+            const added = data.filter(d => !prev.find(p => productKey(p) === productKey(d)))
             return [...added, ...merged]
           })
         }
@@ -352,7 +383,7 @@ export default function InventoryTable({
             <Upload size={14} />
             {isUploading ? 'Uploading…' : 'Bulk upload'}
           </Button>
-          <div className="flex min-w-[260px] items-center gap-2">
+          <div className="flex min-w-[240px] items-center gap-2">
             <Label htmlFor="inventory-upload-mode" className="shrink-0 text-[12px] text-ink-500">
               Mode
             </Label>
@@ -366,6 +397,22 @@ export default function InventoryTable({
               <option value="safe">Safe update</option>
               <option value="stock-only">Stock only</option>
               <option value="rewrite">Full rewrite</option>
+            </Select>
+          </div>
+          <div className="flex min-w-[190px] items-center gap-2">
+            <Label htmlFor="inventory-upload-warehouse" className="shrink-0 text-[12px] text-ink-500">
+              Default warehouse
+            </Label>
+            <Select
+              id="inventory-upload-warehouse"
+              value={uploadWarehouse}
+              onChange={e => setUploadWarehouse(e.target.value as Warehouse)}
+              className="h-8 text-[12.5px]"
+              aria-label="Default upload warehouse"
+            >
+              {WAREHOUSES.map(w => (
+                <option key={w} value={w}>{w}</option>
+              ))}
             </Select>
           </div>
           <Button onClick={handleExportData} variant="secondary" size="sm" className="ml-auto">
@@ -386,6 +433,17 @@ export default function InventoryTable({
                 <FormField label="Product Code (SKU) *">
                   <Input required value={newProduct.product_code || ''}
                     onChange={e => setNewProduct({ ...newProduct, product_code: e.target.value })} />
+                </FormField>
+                <FormField label="Warehouse *">
+                  <Select
+                    value={newProduct.warehouse ?? DEFAULT_WAREHOUSE}
+                    onChange={e => setNewProduct({ ...newProduct, warehouse: e.target.value as Warehouse })}
+                    aria-label="Product warehouse"
+                  >
+                    {WAREHOUSES.map(w => (
+                      <option key={w} value={w}>{w}</option>
+                    ))}
+                  </Select>
                 </FormField>
                 <FormField label="Type">
                   <Input value={newProduct.type || ''}
@@ -442,6 +500,18 @@ export default function InventoryTable({
             placeholder="Search SKU, brand, type, location, comments…"
           />
           <FilterBar.Presets>
+            {WAREHOUSES.map(w => {
+              const active = filters.warehouse.length === 1 && filters.warehouse[0] === w
+              return (
+                <FilterBar.Preset
+                  key={w}
+                  active={active}
+                  onClick={() => setField('warehouse', active ? [] : [w])}
+                >
+                  {w}
+                </FilterBar.Preset>
+              )
+            })}
             <FilterBar.Preset active={isLowStockPreset} onClick={applyLowStock}>
               Low stock
             </FilterBar.Preset>
@@ -493,6 +563,7 @@ export default function InventoryTable({
             <Thead>
               <tr>
                 <Th>SKU</Th>
+                <Th>Warehouse</Th>
                 <Th>Type</Th>
                 <Th>Brand</Th>
                 {isAdmin && showAllColumns && <Th>Lens W.</Th>}
@@ -508,8 +579,13 @@ export default function InventoryTable({
             </Thead>
           <tbody>
             {paginatedProducts.map(p => (
-              <Tr key={p.product_code}>
+              <Tr key={`${p.warehouse}:${p.product_code}`}>
                 <Td className="font-medium text-ink-900">{p.product_code}</Td>
+                <Td>
+                  <Badge tone={p.warehouse === 'Manal' ? 'brand' : 'neutral'}>
+                    {p.warehouse}
+                  </Badge>
+                </Td>
                 <Td className="max-w-[200px] truncate text-ink-600" title={p.type ?? ''}>
                   {p.type ?? '—'}
                 </Td>
@@ -538,7 +614,7 @@ export default function InventoryTable({
                   <Td className="w-10 text-right">
                     <RowActions
                       onEdit={() => handleEditProduct(p)}
-                      onDelete={() => handleDeleteProduct(p.product_code)}
+                      onDelete={() => handleDeleteProduct(p.product_code, p.warehouse)}
                     />
                   </Td>
                 )}
@@ -548,8 +624,8 @@ export default function InventoryTable({
               <TableEmpty
                 colSpan={
                   isAdmin
-                    ? showAllColumns ? 12 : 8
-                    : 5
+                    ? showAllColumns ? 13 : 9
+                    : 6
                 }
                 message={
                   activeCount > 0 || filters.q
@@ -592,6 +668,12 @@ export default function InventoryTable({
         onClearAll={clearAll}
       >
         <FilterSection title="Inventory">
+          <MultiSelectPicker
+            label="Warehouse"
+            options={[...WAREHOUSES]}
+            value={filters.warehouse}
+            onChange={v => setField('warehouse', v)}
+          />
           <MultiSelectPicker
             label="Type"
             options={uniqueTypes}
@@ -691,6 +773,12 @@ function renderActiveChips(
     chips.push(
       <FilterChip key="q" label="Search:" value={`"${filters.q}"`}
         onClick={openPanel} onRemove={() => clearField('q')} />
+    )
+  }
+  if (filters.warehouse.length) {
+    chips.push(
+      <FilterChip key="warehouse" label="Warehouse:" value={summarizeArray(filters.warehouse)}
+        onClick={openPanel} onRemove={() => clearField('warehouse')} />
     )
   }
   if (filters.type.length) {
