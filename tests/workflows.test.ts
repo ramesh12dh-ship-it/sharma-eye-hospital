@@ -16,6 +16,11 @@ import {
   calculateReportTotals,
   getReportSaleAmount,
 } from '../src/app/dashboard/reports/reportAccounting.ts'
+import {
+  DEFAULT_WAREHOUSE,
+  normalizeWarehouse,
+  WAREHOUSES,
+} from '../src/utils/warehouses.ts'
 
 describe('inventory CSV normalization', () => {
   it('accepts the current template without sale_price_s', () => {
@@ -314,12 +319,27 @@ describe('reports accounting source of truth', () => {
     )
   })
 
-  it('exports transaction-time sale amount, not catalog sale_price_a', () => {
+  it('exports transaction-time sale amount and warehouse, not catalog sale_price_a', () => {
     const exportRow = buildReportExportData([sale])[0]
+    const manalRow = buildReportExportData([{ ...sale, warehouse: 'Manal' }])[0]
 
     assert.equal(exportRow['Sale amount'], 1)
     assert.equal('Sale price' in exportRow, false)
     assert.equal(exportRow['Payment Mode'], 'Cash')
+    assert.equal(exportRow.Warehouse, 'Dhuri')
+    assert.equal(manalRow.Warehouse, 'Manal')
+  })
+})
+
+describe('warehouse normalization', () => {
+  it('recognizes Dhuri and Manal case-insensitively and rejects unknown values', () => {
+    assert.deepEqual(WAREHOUSES, ['Dhuri', 'Manal'])
+    assert.equal(DEFAULT_WAREHOUSE, 'Dhuri')
+    assert.equal(normalizeWarehouse('dhuri'), 'Dhuri')
+    assert.equal(normalizeWarehouse(' MANAL '), 'Manal')
+    assert.equal(normalizeWarehouse(''), null)
+    assert.equal(normalizeWarehouse(null), null)
+    assert.equal(normalizeWarehouse('Patiala'), 'INVALID')
   })
 })
 
@@ -349,9 +369,27 @@ describe('workflow source guards', () => {
     assert.equal(source.includes('router.refresh()'), true)
   })
 
-  it('uses composite product_code,warehouse upsert conflict key in inventory', () => {
+  it('uses composite product_code,warehouse upsert and delete scoping in inventory', () => {
     const source = readFileSync('src/app/dashboard/inventory/InventoryTable.tsx', 'utf8')
 
     assert.equal(source.includes("onConflict: 'product_code,warehouse'"), true)
+    assert.equal(source.includes(".eq('warehouse', warehouse)"), true)
+  })
+
+  it('scopes invoice product lookup by warehouse and product_code', () => {
+    const source = readFileSync('src/app/invoice/[transaction_id]/page.tsx', 'utf8')
+
+    assert.equal(source.includes('`${p.warehouse}:${p.product_code}`'), true)
+    assert.equal(source.includes("`${s.warehouse ?? 'Dhuri'}:${s.product_code}`"), true)
+  })
+
+  it('initiates Google OAuth from browser client rather than Server Action redirect', () => {
+    const loginSource = readFileSync('src/app/login/page.tsx', 'utf8')
+    const buttonSource = readFileSync('src/app/login/GoogleSignInButton.tsx', 'utf8')
+
+    assert.equal(loginSource.includes('GoogleSignInButton'), true)
+    assert.equal(loginSource.includes('signInWithGoogle'), false)
+    assert.equal(buttonSource.includes('signInWithOAuth'), true)
+    assert.equal(buttonSource.includes('window.location.assign(data.url)'), true)
   })
 })
