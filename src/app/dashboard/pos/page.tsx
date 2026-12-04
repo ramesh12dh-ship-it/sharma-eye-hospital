@@ -18,9 +18,9 @@ export default async function PosPage() {
   sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7)
 
   const [productsRes, recentSalesRes, patientsRes] = await Promise.all([
-    supabase.from('products').select('product_code, stock, mrp, type, brands').gt('stock', 0),
+    supabase.from('products').select('product_code, stock, mrp, type, brands, warehouse').gt('stock', 0),
     supabase.from('sales')
-      .select('sale_id, product_code, sale_date, payment_mode, sale_amount, tax_rate, transaction_id, is_voided')
+      .select('sale_id, product_code, warehouse, quantity, sale_date, payment_mode, sale_amount, tax_rate, transaction_id, is_voided')
       .gte('sale_date', sevenDaysAgo.toISOString())
       .order('sale_date', { ascending: false })
       .limit(20),
