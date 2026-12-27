@@ -21,6 +21,16 @@ import {
   normalizeWarehouse,
   WAREHOUSES,
 } from '../src/utils/warehouses.ts'
+import {
+  buildPharmaBalancesCsv,
+  buildPharmaLedgerCsv,
+  computePharmaQuantityDelta,
+  getExpiryStatus,
+} from '../src/app/dashboard/pharma/pharmaUtils.ts'
+import {
+  buildOpdRpcPayload,
+  calculateOpdTotals,
+} from '../src/app/dashboard/opd/opdUtils.ts'
 
 describe('inventory CSV normalization', () => {
   it('accepts the current template without sale_price_s', () => {
@@ -391,5 +401,156 @@ describe('workflow source guards', () => {
     assert.equal(loginSource.includes('signInWithGoogle'), false)
     assert.equal(buttonSource.includes('signInWithOAuth'), true)
     assert.equal(buttonSource.includes('window.location.assign(data.url)'), true)
+  })
+
+  it('wires /dashboard/opd and /dashboard/pharma into sidebar navigation', () => {
+    const navSource = readFileSync('src/components/nav/SidebarNav.tsx', 'utf8')
+
+    assert.equal(navSource.includes("href: '/dashboard/opd'"), true)
+    assert.equal(navSource.includes("href: '/dashboard/pharma'"), true)
+  })
+
+  it('uses div instead of header in printable OPD summary so print CSS preserves letterhead', () => {
+    const summarySource = readFileSync('src/app/opd-summary/[visit_id]/page.tsx', 'utf8')
+
+    assert.equal(summarySource.includes('<header'), false)
+    assert.equal(summarySource.includes('Sharma Eye Hospital'), true)
+  })
+})
+
+describe('pharma stock utilities', () => {
+  it('computes signed quantity deltas by operation', () => {
+    assert.equal(computePharmaQuantityDelta('Inward', 20), 20)
+    assert.equal(computePharmaQuantityDelta('Return', 3), 3)
+    assert.equal(computePharmaQuantityDelta('Adjustment', -4), -4)
+    assert.equal(computePharmaQuantityDelta('Adjustment', 5), 5)
+    assert.equal(computePharmaQuantityDelta('Inward', 0), null)
+    assert.equal(computePharmaQuantityDelta('Inward', 1.5), null)
+  })
+
+  it('classifies batch expiry status accurately relative to today', () => {
+    assert.equal(getExpiryStatus(null, '2026-12-27'), 'none')
+    assert.equal(getExpiryStatus('2026-12-26', '2026-12-27'), 'expired')
+    assert.equal(getExpiryStatus('2027-01-15', '2026-12-27'), 'expiring_soon')
+    assert.equal(getExpiryStatus('2027-06-30', '2026-12-27'), 'ok')
+  })
+
+  it('formats pharma balances and ledger rows for CSV export', () => {
+    const balancesCsv = buildPharmaBalancesCsv([
+      { warehouse: 'Manal', product_name: 'CivFlow', expiry: '2027-02-28', stock: 30, last_entry_date: '2026-12-27' },
+    ])
+    assert.equal(balancesCsv[0]['Product Name'], 'CivFlow')
+    assert.equal(balancesCsv[0].Stock, 30)
+
+    const ledgerCsv = buildPharmaLedgerCsv([
+      {
+        entry_id: 'e1',
+        warehouse: 'Manal',
+        operation: 'Inward',
+        product_name: 'CivFlow',
+        expiry: '2027-02-28',
+        quantity_delta: 30,
+        unit_price: 60,
+        amount: 1800,
+        reason_for_return: null,
+        patient_name: null,
+        opd_visit_id: null,
+        entry_date: '2026-12-27',
+        created_at: '2026-12-27T00:00:00Z',
+      },
+    ])
+    assert.equal(ledgerCsv[0]['Qty Delta'], 30)
+    assert.equal(ledgerCsv[0].Operation, 'Inward')
+  })
+})
+
+describe('OPD billing and payload builder', () => {
+  const sampleMedicines = [
+    { id: 'm1', mode: 'catalog' as const, name: 'CivFlow', qty: 2, expiry: '2027-02-28', unitPrice: 60, lineTotal: 120 },
+  ]
+  const sampleOpticals = [
+    { id: 'o1', product_code: 'MNL-1', qty: 1, saleAmount: 700, taxRate: 5 as const },
+  ]
+
+  it('calculates itemized totals including conditional OT billing', () => {
+    assert.deepEqual(
+      calculateOpdTotals({
+        consultationFee: 200,
+        medicines: sampleMedicines,
+        opticals: sampleOpticals,
+        otRequired: false,
+        otBilling: 1500,
+      }),
+      {
+        consultationFee: 200,
+        medicineTotal: 120,
+        opticalTotal: 700,
+        otBilling: 0,
+        totalBilling: 1020,
+      },
+    )
+
+    assert.equal(
+      calculateOpdTotals({
+        consultationFee: 200,
+        medicines: sampleMedicines,
+        opticals: sampleOpticals,
+        otRequired: true,
+        otBilling: 1500,
+      }).totalBilling,
+      2520,
+    )
+  })
+
+  it('builds valid submit_opd_visit RPC payload and strips disabled OT/followup fields', () => {
+    const res = buildOpdRpcPayload({
+      warehouse: 'Manal',
+      patient: { name: ' Lalit ', phone: ' 9814400229 ', age: 33, gender: 'Male', address: ' Manal ' },
+      diagnosis: 'Conj B/E',
+      consultationFee: 200,
+      followupRequired: false,
+      followupDate: '2027-01-10',
+      otRequired: false,
+      otProcedure: 'Cataract',
+      whichEye: 'Right Eye',
+      otBilling: 1500,
+      nextOfKinName: 'Ramesh',
+      nextOfKinMobile: '999',
+      paymentMode: 'UPI',
+      medicines: sampleMedicines,
+      opticals: sampleOpticals,
+    })
+
+    assert.equal(res.ok, true)
+    if (res.ok) {
+      assert.equal(res.payload.patient.name, 'Lalit')
+      assert.equal(res.payload.followup_date, null)
+      assert.equal(res.payload.ot_procedure, null)
+      assert.equal(res.payload.ot_billing, 0)
+      assert.equal(res.payload.medicines.length, 1)
+      assert.equal(res.payload.opticals.length, 1)
+    }
+  })
+
+  it('rejects OPD payloads missing patient name or mobile', () => {
+    const res = buildOpdRpcPayload({
+      warehouse: 'Manal',
+      patient: { name: '', phone: '', age: '', gender: '', address: '' },
+      diagnosis: '',
+      consultationFee: 200,
+      followupRequired: false,
+      followupDate: '',
+      otRequired: false,
+      otProcedure: '',
+      whichEye: '',
+      otBilling: '',
+      nextOfKinName: '',
+      nextOfKinMobile: '',
+      paymentMode: 'Cash',
+      medicines: [],
+      opticals: [],
+    })
+
+    assert.deepEqual(res, { ok: false, error: 'Patient name and mobile number are required.' })
   })
 })

@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import {
   LayoutDashboard, Package, ScanEye, Users, ClipboardList,
-  BarChart3, Shield, LogOut, Menu, X, Camera,
+  BarChart3, Shield, LogOut, Menu, X, Camera, Pill, Stethoscope,
   type LucideIcon,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -27,6 +27,8 @@ function buildItems(userRoles: string[]): NavItem[] {
   const has = (r: string) => userRoles.includes('admin') || userRoles.includes(r)
   return [
     { href: '/dashboard', label: 'Home', icon: LayoutDashboard, visible: true },
+    { href: '/dashboard/opd', label: 'OPD', icon: Stethoscope, visible: has('receptionist') || has('doctor') || has('store_manager') || has('accountant') },
+    { href: '/dashboard/pharma', label: 'Pharma', icon: Pill, visible: has('store_manager') || has('receptionist') || has('doctor') || has('accountant') },
     { href: '/dashboard/inventory', label: 'Inventory', icon: Package, visible: has('store_manager') },
     { href: '/dashboard/pos', label: 'Opticals', icon: ScanEye, visible: has('store_manager') || has('receptionist') },
     { href: '/dashboard/patients', label: 'Patients', icon: Users, visible: has('receptionist') || has('store_manager') || has('optician') },
