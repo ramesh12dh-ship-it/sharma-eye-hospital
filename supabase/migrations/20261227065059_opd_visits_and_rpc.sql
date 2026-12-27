@@ -16,16 +16,10 @@ ALTER TABLE public.patients
     ADD CONSTRAINT patients_gender_check
     CHECK (gender IS NULL OR gender IN ('Male', 'Female', 'Other'));
 
-DROP POLICY IF EXISTS "All staff can view patients" ON public.patients;
-CREATE POLICY "All staff can view patients" ON public.patients
+DROP POLICY IF EXISTS "Doctors can view patients" ON public.patients;
+CREATE POLICY "Doctors can view patients" ON public.patients
     FOR SELECT TO authenticated
-    USING (
-        public.has_role('receptionist')
-        OR public.has_role('store_manager')
-        OR public.has_role('optician')
-        OR public.has_role('accountant')
-        OR public.has_role('doctor')
-    );
+    USING (public.has_role('doctor'));
 
 -- 2. Create OPD visits table
 CREATE TABLE IF NOT EXISTS public.opd_visits (
