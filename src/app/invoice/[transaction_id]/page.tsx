@@ -13,7 +13,7 @@ export default async function InvoicePage({ params }: { params: Promise<{ transa
 
   const { data: sales, error } = await supabase
     .from('sales')
-    .select('sale_id, sale_date, product_code, sale_amount, tax_rate, payment_mode, order_status, patient_id')
+    .select('sale_id, sale_date, product_code, warehouse, quantity, sale_amount, tax_rate, payment_mode, order_status, patient_id')
     .eq('transaction_id', transaction_id)
     .order('sale_date', { ascending: true })
 
@@ -39,9 +39,11 @@ export default async function InvoicePage({ params }: { params: Promise<{ transa
   const productCodes = [...new Set(sales.map(s => s.product_code))]
   const { data: products } = await supabase
     .from('products')
-    .select('product_code, brands, type')
+    .select('product_code, warehouse, brands, type')
     .in('product_code', productCodes)
-  const productMap = Object.fromEntries((products ?? []).map(p => [p.product_code, p]))
+  const productMap = Object.fromEntries(
+    (products ?? []).map(p => [`${p.warehouse}:${p.product_code}`, p]),
+  )
 
   const patientId = sales[0].patient_id
   let patient: { name: string; phone: string; address: string | null } | null = null
@@ -138,11 +140,15 @@ export default async function InvoicePage({ params }: { params: Promise<{ transa
                 {sales.map((s, i) => {
                   const taxAmt = Number(s.sale_amount) * (Number(s.tax_rate) / 100)
                   const lineTotal = Number(s.sale_amount) + taxAmt
-                  const prod = productMap[s.product_code]
+                  const prod = productMap[`${s.warehouse ?? 'Dhuri'}:${s.product_code}`]
+                  const qty = Number(s.quantity ?? 1)
                   return (
                     <tr key={s.sale_id} className="border-b border-hairline">
                       <td className="px-3 py-2.5 text-ink-500">{i + 1}</td>
-                      <td className="px-3 py-2.5 font-medium text-ink-900">{s.product_code}</td>
+                      <td className="px-3 py-2.5 font-medium text-ink-900">
+                        {s.product_code}
+                        {qty > 1 && <span className="ml-1.5 text-[9pt] text-ink-500">×{qty}</span>}
+                      </td>
                       <td className="px-3 py-2.5 text-ink-600">
                         {prod ? `${prod.brands ?? '—'} · ${prod.type ?? '—'}` : '—'}
                       </td>

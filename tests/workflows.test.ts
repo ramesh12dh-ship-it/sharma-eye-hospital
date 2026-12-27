@@ -16,6 +16,11 @@ import {
   calculateReportTotals,
   getReportSaleAmount,
 } from '../src/app/dashboard/reports/reportAccounting.ts'
+import {
+  DEFAULT_WAREHOUSE,
+  normalizeWarehouse,
+  WAREHOUSES,
+} from '../src/utils/warehouses.ts'
 
 describe('inventory CSV normalization', () => {
   it('accepts the current template without sale_price_s', () => {
@@ -39,6 +44,7 @@ describe('inventory CSV normalization', () => {
     assert.deepEqual(result.uniqueValidRows, [
       {
         product_code: 'SKU-1',
+        warehouse: 'Dhuri',
         type: 'Frame',
         brands: 'Acme',
         lens_width: '52',
@@ -89,10 +95,11 @@ describe('inventory CSV normalization', () => {
       { product_code: 'SKU-3', stock: '9', sale_price_a: '190', mrp: '250' },
     ])
 
-    assert.deepEqual(result.duplicateSkus, ['SKU-3'])
+    assert.deepEqual(result.duplicateSkus, ['SKU-3 (Dhuri)'])
     assert.deepEqual(result.uniqueValidRows, [
       {
         product_code: 'SKU-3',
+        warehouse: 'Dhuri',
         stock: 9,
         sale_price_a: 190,
         mrp: 250,
@@ -116,6 +123,7 @@ describe('inventory CSV normalization', () => {
     assert.deepEqual(result.uniqueValidRows, [
       {
         product_code: 'SKU-6',
+        warehouse: 'Dhuri',
         stock: 3,
         mrp: 500,
       },
@@ -137,6 +145,7 @@ describe('inventory CSV normalization', () => {
     assert.deepEqual(result.uniqueValidRows, [
       {
         product_code: 'SKU-7',
+        warehouse: 'Dhuri',
         stock: 8,
       },
     ])
@@ -167,6 +176,7 @@ describe('inventory CSV normalization', () => {
     assert.deepEqual(result.uniqueValidRows, [
       {
         product_code: 'SKU-9',
+        warehouse: 'Dhuri',
         lens_width: null,
         brands: null,
         location: null,
@@ -180,11 +190,35 @@ describe('inventory CSV normalization', () => {
     ])
   })
 
-  it('generates template headers without sale_price_s', () => {
+  it('keeps identical SKUs separate across Dhuri and Manal warehouses', () => {
+    const result = normalizeInventoryCsvRows([
+      { product_code: 'SHARED-1', warehouse: 'dhuri', stock: '2' },
+      { product_code: 'SHARED-1', warehouse: 'MANAL', stock: '5' },
+    ])
+
+    assert.deepEqual(result.rowErrors, [])
+    assert.deepEqual(result.duplicateSkus, [])
+    assert.deepEqual(result.uniqueValidRows, [
+      { product_code: 'SHARED-1', warehouse: 'Dhuri', stock: 2 },
+      { product_code: 'SHARED-1', warehouse: 'Manal', stock: 5 },
+    ])
+  })
+
+  it('rejects unrecognized warehouse values in CSV rows', () => {
+    const result = normalizeInventoryCsvRows([
+      { product_code: 'SKU-BAD-WH', warehouse: 'Patiala', stock: '1' },
+    ])
+
+    assert.deepEqual(result.uniqueValidRows, [])
+    assert.equal(result.rowErrors.length, 1)
+    assert.ok(result.rowErrors[0].includes('Invalid warehouse'))
+  })
+
+  it('generates template headers with warehouse and without sale_price_s', () => {
     assert.equal(inventoryTemplateHeaders.includes('sale_price_s'), false)
     assert.deepEqual(
       inventoryTemplateHeaders,
-      ['product_code', 'type', 'brands', 'lens_width', 'location', 'stock', 'cost_price', 'sale_price_a', 'mrp', 'comments'],
+      ['product_code', 'warehouse', 'type', 'brands', 'lens_width', 'location', 'stock', 'cost_price', 'sale_price_a', 'mrp', 'comments'],
     )
   })
 })
@@ -192,6 +226,7 @@ describe('inventory CSV normalization', () => {
 describe('POS pricing', () => {
   const product = {
     product_code: 'SKU-4',
+    warehouse: 'Dhuri' as const,
     stock: 2,
     mrp: 1000,
     type: 'Frame',
@@ -284,12 +319,27 @@ describe('reports accounting source of truth', () => {
     )
   })
 
-  it('exports transaction-time sale amount, not catalog sale_price_a', () => {
+  it('exports transaction-time sale amount and warehouse, not catalog sale_price_a', () => {
     const exportRow = buildReportExportData([sale])[0]
+    const manalRow = buildReportExportData([{ ...sale, warehouse: 'Manal' }])[0]
 
     assert.equal(exportRow['Sale amount'], 1)
     assert.equal('Sale price' in exportRow, false)
     assert.equal(exportRow['Payment Mode'], 'Cash')
+    assert.equal(exportRow.Warehouse, 'Dhuri')
+    assert.equal(manalRow.Warehouse, 'Manal')
+  })
+})
+
+describe('warehouse normalization', () => {
+  it('recognizes Dhuri and Manal case-insensitively and rejects unknown values', () => {
+    assert.deepEqual(WAREHOUSES, ['Dhuri', 'Manal'])
+    assert.equal(DEFAULT_WAREHOUSE, 'Dhuri')
+    assert.equal(normalizeWarehouse('dhuri'), 'Dhuri')
+    assert.equal(normalizeWarehouse(' MANAL '), 'Manal')
+    assert.equal(normalizeWarehouse(''), null)
+    assert.equal(normalizeWarehouse(null), null)
+    assert.equal(normalizeWarehouse('Patiala'), 'INVALID')
   })
 })
 
@@ -311,10 +361,35 @@ describe('workflow source guards', () => {
     assert.equal(source.includes('sale_price_s'), false)
   })
 
-  it('submits final sale price and refreshes recent sales after recording', () => {
+  it('submits final sale price, warehouse, and refreshes recent sales after recording', () => {
     const source = readFileSync('src/app/dashboard/pos/PosForm.tsx', 'utf8')
 
     assert.equal(source.includes('sale_amount: Number(item.saleAmount)'), true)
+    assert.equal(source.includes('warehouse: item.product.warehouse'), true)
     assert.equal(source.includes('router.refresh()'), true)
+  })
+
+  it('uses composite product_code,warehouse upsert and delete scoping in inventory', () => {
+    const source = readFileSync('src/app/dashboard/inventory/InventoryTable.tsx', 'utf8')
+
+    assert.equal(source.includes("onConflict: 'product_code,warehouse'"), true)
+    assert.equal(source.includes(".eq('warehouse', warehouse)"), true)
+  })
+
+  it('scopes invoice product lookup by warehouse and product_code', () => {
+    const source = readFileSync('src/app/invoice/[transaction_id]/page.tsx', 'utf8')
+
+    assert.equal(source.includes('`${p.warehouse}:${p.product_code}`'), true)
+    assert.equal(source.includes("`${s.warehouse ?? 'Dhuri'}:${s.product_code}`"), true)
+  })
+
+  it('initiates Google OAuth from browser client rather than Server Action redirect', () => {
+    const loginSource = readFileSync('src/app/login/page.tsx', 'utf8')
+    const buttonSource = readFileSync('src/app/login/GoogleSignInButton.tsx', 'utf8')
+
+    assert.equal(loginSource.includes('GoogleSignInButton'), true)
+    assert.equal(loginSource.includes('signInWithGoogle'), false)
+    assert.equal(buttonSource.includes('signInWithOAuth'), true)
+    assert.equal(buttonSource.includes('window.location.assign(data.url)'), true)
   })
 })

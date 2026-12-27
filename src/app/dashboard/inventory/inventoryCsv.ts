@@ -1,5 +1,8 @@
+import { DEFAULT_WAREHOUSE, normalizeWarehouse, type Warehouse } from '../../../utils/warehouses.ts'
+
 export type InventoryCsvRow = {
   product_code?: string | number | null
+  warehouse?: string | number | null
   lens_width?: string | number | null
   brands?: string | number | null
   location?: string | number | null
@@ -14,6 +17,7 @@ export type InventoryCsvRow = {
 
 export type InventoryProductUpsert = {
   product_code: string
+  warehouse: Warehouse
   lens_width?: string | null
   brands?: string | null
   location?: string | null
@@ -29,6 +33,7 @@ export type InventoryUploadMode = 'safe' | 'stock-only' | 'rewrite'
 
 export const inventoryTemplateHeaders = [
   'product_code',
+  'warehouse',
   'type',
   'brands',
   'lens_width',
@@ -101,6 +106,7 @@ function assignNumber(
 export function normalizeInventoryCsvRows(
   rows: InventoryCsvRow[],
   mode: InventoryUploadMode = 'safe',
+  defaultWarehouse: Warehouse = DEFAULT_WAREHOUSE,
 ) {
   const validRows: InventoryProductUpsert[] = []
   const rowErrors: string[] = []
@@ -114,6 +120,15 @@ export function normalizeInventoryCsvRows(
     }
 
     const product_code = String(row.product_code).trim()
+    const parsedWarehouse = normalizeWarehouse(row.warehouse)
+    if (parsedWarehouse === 'INVALID') {
+      rowErrors.push(
+        `Row ${rowNum} (${product_code}): Invalid warehouse "${String(row.warehouse).trim()}" (expected Dhuri or Manal)`,
+      )
+      return
+    }
+    const warehouse: Warehouse = parsedWarehouse ?? defaultWarehouse
+
     const stock = parseCsvNumber(row.stock)
 
     if (stock === 'INVALID') {
@@ -126,7 +141,7 @@ export function normalizeInventoryCsvRows(
         rowErrors.push(`Row ${rowNum} (${product_code}): Missing stock`)
         return
       }
-      validRows.push({ product_code, stock: stock as number })
+      validRows.push({ product_code, warehouse, stock: stock as number })
       return
     }
 
@@ -139,7 +154,7 @@ export function normalizeInventoryCsvRows(
       return
     }
 
-    const normalizedRow: InventoryProductUpsert = { product_code }
+    const normalizedRow: InventoryProductUpsert = { product_code, warehouse }
     assignText(normalizedRow, row, 'lens_width', mode)
     assignText(normalizedRow, row, 'brands', mode)
     assignText(normalizedRow, row, 'location', mode)
@@ -154,8 +169,9 @@ export function normalizeInventoryCsvRows(
 
   const uniqueRowsMap = new Map<string, InventoryProductUpsert>()
   for (const row of validRows) {
-    if (uniqueRowsMap.has(row.product_code)) duplicateSkus.push(row.product_code)
-    uniqueRowsMap.set(row.product_code, row)
+    const key = `${row.warehouse}::${row.product_code}`
+    if (uniqueRowsMap.has(key)) duplicateSkus.push(`${row.product_code} (${row.warehouse})`)
+    uniqueRowsMap.set(key, row)
   }
 
   return {

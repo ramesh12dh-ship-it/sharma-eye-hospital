@@ -50,7 +50,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   const { data: sales, error } = await supabase
     .from('sales')
     .select(`
-      sale_id, product_code, sale_date, payment_mode, tax_rate, sale_amount,
+      sale_id, product_code, warehouse, sale_date, payment_mode, tax_rate, sale_amount,
       is_voided, patient_id, recorded_by,
       products ( sale_price_a ),
       patients ( name, phone )

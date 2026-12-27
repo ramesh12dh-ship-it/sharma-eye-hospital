@@ -1,5 +1,6 @@
 export type ReportAccountingSale = {
   product_code: string
+  warehouse?: string
   sale_date: string
   payment_mode: string
   tax_rate: number
@@ -30,6 +31,7 @@ export function buildReportExportData(sales: ReportAccountingSale[]) {
   return sales.map(sale => ({
     Date: new Date(sale.sale_date).toLocaleString(),
     'Product Code': sale.product_code,
+    Warehouse: sale.warehouse ?? 'Dhuri',
     Patient: sale.patients?.name ?? '',
     Phone: sale.patients?.phone ?? '',
     'Payment Mode': sale.payment_mode,

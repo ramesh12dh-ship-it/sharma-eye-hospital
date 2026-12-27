@@ -1,5 +1,8 @@
+import type { Warehouse } from '../../../utils/warehouses.ts'
+
 export type PosProduct = {
   product_code: string
+  warehouse: Warehouse
   stock: number
   mrp: number | null
   type: string | null

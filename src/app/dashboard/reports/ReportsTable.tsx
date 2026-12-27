@@ -28,6 +28,7 @@ function localISO(d: Date) {
 type Sale = {
   sale_id: string
   product_code: string
+  warehouse?: string
   sale_date: string
   payment_mode: string
   tax_rate: number
@@ -157,7 +158,14 @@ export default function ReportsTable({
               {filteredSales.map(sale => (
                 <Tr key={sale.sale_id} className={sale.is_voided ? 'opacity-50 line-through' : ''}>
                   <Td className="text-ink-600">{formatDateTime(sale.sale_date)}</Td>
-                  <Td className="font-medium text-ink-900">{sale.product_code}</Td>
+                  <Td className="font-medium text-ink-900">
+                    <span>{sale.product_code}</span>
+                    {sale.warehouse && (
+                      <Badge tone={sale.warehouse === 'Manal' ? 'brand' : 'neutral'} className="ml-2">
+                        {sale.warehouse}
+                      </Badge>
+                    )}
+                  </Td>
                   <Td className="text-ink-700">
                     {sale.patients ? (
                       <span>
